@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Prometric-Style CBT – Nurse Technician</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{font-family:Arial;background:#f4f6fa;margin:0}
+#exam,#admin,#proctor,#report{padding:20px}
+.option{border:1px solid #ccc;padding:8px;margin:5px;cursor:pointer}
+.option:hover{background:#eef}
+#proctor{position:fixed;top:0;right:0;width:360px;height:100vh;
+background:#0b0f1a;color:#0f0;font-family:monospace;overflow:auto}
+pre{background:#111;color:#0f0;padding:10px;white-space:pre-wrap}
+button{margin:5px;padding:6px 10px}
+.hidden{display:none}
+
+/* PRINT (PDF) STYLE */
+@media print{
+ body{background:#fff}
+ #exam,#proctor,#admin button{display:none}
+ #report{display:block}
+}
+</style>
+</head>
+
+<body>
+
+<!-- ================= EXAM ================= -->
+<div id="exam">
+<h2>Nurse Technician CBT</h2>
+<div id="timer"></div>
+<h3 id="qtext"></h3>
+<div id="options"></div>
+<button onclick="next()">Next</button>
+</div>
+
+<!-- ================= ADMIN ================= -->
+<div id="admin">
+<h3>ADMIN PANEL</h3>
+Status: <span id="aStatus"></span><br>
+Answered: <span id="aQ"></span><br>
+Correct: <span id="aC"></span><br>
+Safety Errors: <span id="aS"></span><br>
+Attempt Fingerprint:
+<pre id="fp"></pre>
+<button onclick="generateReport()">Generate Audit Report (PDF)</button>
+</div>
+
+<!-- ================= PROCTOR ================= -->
+<div id="proctor">
+<h3>PROCTOR DASHBOARD</h3>
+<div id="candView"></div>
+</div>
+
+<!-- ================= AUDIT REPORT ================= -->
+<div id="report" class="hidden">
+<h2>CBT AUDIT REPORT</h2>
+<hr>
+<b>Candidate ID:</b> <span id="rId"></span><br>
+<b>Exam Status:</b> <span id="rStatus"></span><br>
+<b>Start Time:</b> <span id="rStart"></span><br>
+<b>End Time:</b> <span id="rEnd"></span><br>
+<b>Correct Answers:</b> <span id="rCorrect"></span><br>
+<b>Safety Errors:</b> <span id="rSafety"></span><br>
+<b>Attempt Fingerprint:</b>
+<pre id="rFp"></pre>
+
+<h3>Violation Log (Signed)</h3>
+<pre id="rViolations"></pre>
+
+<h3>Final Audit Signature</h3>
+<pre id="rSignature"></pre>
+
+<p style="margin-top:30px">
+<b>Declaration:</b><br>
+This report is system-generated. Any alteration invalidates the audit signature.
+</p>
+</div>
+
+<script>
+// ================= CRYPTO =================
+async function sha256(str){
+ const buf=new TextEncoder().encode(str);
+ const hash=await crypto.subtle.digest("SHA-256",buf);
+ return Array.from(new Uint8Array(hash))
+  .map(b=>b.toString(16).padStart(2,"0")).join("");
+}
+
+// ================= ATTEMPT FINGERPRINT =================
+async function generateFingerprint(){
+ const raw=[
+  navigator.userAgent,
+  navigator.language,
+  Intl.DateTimeFormat().resolvedOptions().timeZone,
+  screen.width+"x"+screen.height,
+  navigator.platform,
+  Date.now(),
+  Math.random()
+ ].join("|");
+ return await sha256(raw);
+}
+
+// ================= QUESTIONS =================
+const questions=[
+ {q:"Fall prevention includes:",o:["Wet floor","Call bell nearby","Bed unlocked","Ignore alarms"],a:1,tag:"SAFETY"},
+ {q:"Safe oxygen use requires:",o:["Oil","Smoking","Check flow","Ignore leaks"],a:2,tag:"SAFETY"},
+ {q:"Before feeding patient:",o:["Lie flat","Check swallowing","Rush","Ignore chart"],a:1,tag:"NORMAL"},
+ {q:"Hand hygiene is done:",o:["After care","Before care","Both","Never"],a:2,tag:"NORMAL"},
+ {q:"Which task is NOT allowed?",o:["Assist ambulation","Reposition","IV medication","Measure BP"],a:2,tag:"SCOPE"},
+ {q:"Normal adult pulse:",o:["30","60–100","120","150"],a:1,tag:"NORMAL"}
+];
+
+// ================= STATE =================
+let i=0,correct=0,safetyWrong=0,consecSafety=0;
+let timeLeft=1800,timerInt=null;
+let examStart=null,examEnd=null;
+let attemptFingerprint="";
+let auditChain="GENESIS";
+let finalSignature="";
+const violationLog=[];
+const candidates={};
+let currentCandidate=null;
+
+// ================= TIME =================
+function ts(){
+ const e=Math.floor((Date.now()-examStart)/1000);
+ return new Date(Date.now()).toISOString()+" (+"+e+"s)";
+}
+
+// ================= LOG =================
+async function logViolation(type,detail){
+ const base=`${ts()}|Q${i+1}|${type}|${detail}|${auditChain}`;
+ const hash=await sha256(base);
+ auditChain=hash;
+ violationLog.push({time:ts(),question:i+1,type,detail,hash});
+ candidates[currentCandidate].violations.push({time:ts(),question:i+1,type,detail,hash});
+}
+
+// ================= REGISTER =================
+async function register(){
+ const id="CAND-"+Math.floor(Math.random()*10000);
+ attemptFingerprint=await generateFingerprint();
+ candidates[id]={id,status:"RUNNING",violations:[]};
+ currentCandidate=id;
+ examStart=new Date();
+ fp.innerText=attemptFingerprint;
+ startTimer();
+ render();
+}
+
+// ================= TIMER =================
+function startTimer(){
+ timerInt=setInterval(async ()=>{
+  timeLeft--;
+  timer.innerText="Time Left: "+timeLeft+"s";
+  if(timeLeft<=0){
+   await logViolation("EXAM_RULE","Time expired");
+   end("TIME EXPIRED");
+  }
+ },1000);
+}
+
+// ================= RENDER =================
+function render(){
+ const q=questions[i];
+ qtext.innerText="Q"+(i+1)+". "+q.q;
+ options.innerHTML="";
+ q.o.forEach((x,idx)=>{
+  const d=document.createElement("div");
+  d.className="option";
+  d.innerText=x;
+  d.onclick=()=>answer(idx);
+  options.appendChild(d);
+ });
+ updateAdmin();
+}
+
+// ================= ANSWER =================
+async function answer(idx){
+ const q=questions[i];
+ if(idx===q.a){correct++;consecSafety=0;}
+ else{
+  if(q.tag==="SAFETY"){
+   safetyWrong++;consecSafety++;
+   await logViolation("SAFETY","Incorrect safety response");
+   if(safetyWrong>=3||consecSafety>=2){
+    await logViolation("SAFETY","Fail-fast triggered");
+    end("FAIL – UNSAFE PRACTICE");return;
+   }
+  }
+  if(q.tag==="SCOPE"){
+   await logViolation("SCOPE","Scope of practice violation");
+   end("FAIL – SCOPE VIOLATION");return;
+  }
+ }
+ next();
+}
+
+// ================= NEXT =================
+function next(){
+ i++;
+ if(i>=questions.length){end("EXAM COMPLETED");return;}
+ render();
+}
+
+// ================= ADMIN =================
+function updateAdmin(){
+ aStatus.innerText=candidates[currentCandidate].status;
+ aQ.innerText=i;
+ aC.innerText=correct;
+ aS.innerText=safetyWrong;
+}
+
+// ================= END =================
+async function end(msg){
+ clearInterval(timerInt);
+ examEnd=new Date();
+ candidates[currentCandidate].status=msg;
+ finalSignature=await sha256(
+  JSON.stringify(violationLog)+attemptFingerprint+auditChain
+ );
+ alert(msg+"\nAudit Signature:\n"+finalSignature);
+}
+
+// ================= REPORT =================
+function generateReport(){
+ document.getElementById("report").classList.remove("hidden");
+ rId.innerText=currentCandidate;
+ rStatus.innerText=candidates[currentCandidate].status;
+ rStart.innerText=examStart;
+ rEnd.innerText=examEnd;
+ rCorrect.innerText=correct;
+ rSafety.innerText=safetyWrong;
+ rFp.innerText=attemptFingerprint;
+ rViolations.innerText=violationLog.map(v=>
+ `${v.time} | Q${v.question} | ${v.type}\n${v.detail}\nHASH:${v.hash}\n`
+ ).join("\n");
+ rSignature.innerText=finalSignature;
+ window.print();
+}
+
+// ================= PROCTOR =================
+function refreshProctor(){
+ let out="";
+ Object.values(candidates).forEach(c=>{
+  out+=`ID:${c.id}\nStatus:${c.status}\nViol:${c.violations.length}\n<hr>`;
+ });
+ candView.innerHTML=out;
+}
+setInterval(refreshProctor,1000);
+
+// ================= INIT =================
+register();
+</script>
+</body>
+</html>
